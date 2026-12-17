@@ -271,3 +271,50 @@ describe('taco --help and --version', () => {
     }
   })
 })
+
+describe('deprecation warnings', () => {
+  /** Capture process.stderr.write output while running an async function. */
+  async function captureStderr(fn: () => Promise<void>): Promise<string> {
+    const chunks: string[] = []
+    const originalWrite = process.stderr.write
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString())
+      return true
+    }) as typeof process.stderr.write
+    try {
+      await fn()
+    } finally {
+      process.stderr.write = originalWrite
+    }
+    return chunks.join('')
+  }
+
+  it('warns on stderr for a deprecated command', async () => {
+    const err = await captureStderr(async () => {
+      await runTaco('models', '--format', 'json', '--from', '90d')
+    })
+    expect(err).toContain("'taco models' is deprecated")
+    expect(err).toContain('opencode stats --models')
+  })
+
+  it('does not warn for a non-deprecated command', async () => {
+    const err = await captureStderr(async () => {
+      await runTaco('sessions', '--limit', '1')
+    })
+    expect(err).not.toContain('deprecated')
+  })
+
+  it('is silenced by TACO_NO_DEPRECATION_WARNINGS', async () => {
+    const prev = process.env.TACO_NO_DEPRECATION_WARNINGS
+    process.env.TACO_NO_DEPRECATION_WARNINGS = '1'
+    try {
+      const err = await captureStderr(async () => {
+        await runTaco('models', '--format', 'json', '--from', '90d')
+      })
+      expect(err).not.toContain('deprecated')
+    } finally {
+      if (prev === undefined) delete process.env.TACO_NO_DEPRECATION_WARNINGS
+      else process.env.TACO_NO_DEPRECATION_WARNINGS = prev
+    }
+  })
+})

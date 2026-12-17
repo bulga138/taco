@@ -8,24 +8,6 @@ import { getConfig } from '../../config/index.js'
 import { formatTokens, formatCost } from '../../utils/formatting.js'
 import { getColors } from '../../theme/index.js'
 import { formatDuration } from '../../utils/dates.js'
-import {
-  loadPluginChatParams,
-  loadPluginStreamingTiming,
-  loadPluginContextSnapshots,
-  loadPluginToolCalls,
-  loadPluginSystemPrompts,
-  loadPluginRetrievalRelevance,
-  loadPluginToolLatencyBreakdown,
-  getPluginDbAsync,
-} from '../../data/plugin-db.js'
-import type {
-  PluginChatParams,
-  PluginStreamingTiming,
-  PluginContextSnapshot,
-  PluginToolCall,
-  PluginRetrievalRelevance,
-  PluginToolLatencyBreakdown,
-} from '../../data/plugin-db.js'
 
 export function registerSessionDetailCommand(program: Command): void {
   program
@@ -49,20 +31,7 @@ export function registerSessionDetailCommand(program: Command): void {
           console.error(`Session not found: ${id}`)
           process.exit(1)
         }
-        const [chatParams, timing, snapshots, toolCalls, systemPrompts] = await Promise.all([
-          loadPluginChatParams(id),
-          loadPluginStreamingTiming(id),
-          loadPluginContextSnapshots(id),
-          loadPluginToolCalls(id),
-          loadPluginSystemPrompts(id),
-        ])
-        process.stdout.write(
-          JSON.stringify(
-            { detail, plugin: { chatParams, timing, snapshots, toolCalls, systemPrompts } },
-            null,
-            2
-          ) + '\n'
-        )
+        process.stdout.write(JSON.stringify({ detail }, null, 2) + '\n')
         return
       }
 
@@ -91,30 +60,7 @@ async function renderDetailAndExit(
     process.exit(1)
   }
 
-  const [chatParams, timing, snapshots, toolCalls, systemPrompts, retrievalRelevance, toolLatency] =
-    await Promise.all([
-      loadPluginChatParams(id),
-      loadPluginStreamingTiming(id),
-      loadPluginContextSnapshots(id),
-      loadPluginToolCalls(id),
-      loadPluginSystemPrompts(id),
-      loadPluginRetrievalRelevance(id),
-      loadPluginToolLatencyBreakdown(id),
-    ])
-  const hasPlugin = (await getPluginDbAsync()) !== null
-
-  const output = formatSessionDetail(
-    detail,
-    opts.tools as boolean,
-    hasPlugin,
-    chatParams,
-    timing,
-    snapshots,
-    toolCalls,
-    systemPrompts.length > 0 ? (systemPrompts[0]!.tokenCount ?? null) : null,
-    retrievalRelevance,
-    toolLatency
-  )
+  const output = formatSessionDetail(detail, opts.tools as boolean)
 
   if (!fromTui) {
     // Static mode — write and let commander exit naturally
@@ -282,18 +228,7 @@ async function pickSessionFromList(
 
 // ─── Visual formatter ─────────────────────────────────────────────────────────
 
-function formatSessionDetail(
-  detail: SessionDetail,
-  showTools: boolean,
-  hasPlugin: boolean,
-  chatParams: PluginChatParams[],
-  timing: PluginStreamingTiming[],
-  snapshots: PluginContextSnapshot[],
-  toolCallsFull: PluginToolCall[],
-  systemPromptTokens: number | null,
-  retrievalRelevance: PluginRetrievalRelevance[] = [],
-  toolLatency: PluginToolLatencyBreakdown[] = []
-): string {
+function formatSessionDetail(detail: SessionDetail, showTools: boolean): string {
   const useColor = process.stdout.isTTY !== false
   const colors = getColors()
   const dim = (s: string) => (useColor ? chalk.dim(s) : s)
@@ -436,434 +371,6 @@ function formatSessionDetail(
     }
   }
 
-  // ══ Plugin sections (only if taco-plugin has data) ═══════════════════
-
-  if (hasPlugin) {
-    lines.push('')
-    lines.push('  ' + divider(56))
-    lines.push(dim('  Plugin data (taco-plugin)'))
-    lines.push('')
-
-    // ── LLM Parameters ──
-    const firstParams = chatParams[0]
-    if (firstParams) {
-      lines.push(bold('  LLM Parameters'))
-      lines.push('')
-      if (firstParams.temperature !== null)
-        lines.push(kv('  Temperature:', String(firstParams.temperature)))
-      if (firstParams.topP !== null) lines.push(kv('  Top-P:', String(firstParams.topP)))
-      if (firstParams.maxOutputTokens !== null)
-        lines.push(kv('  Max output tokens:', formatTokens(firstParams.maxOutputTokens)))
-      if (firstParams.modelContextLimit !== null)
-        lines.push(kv('  Context limit:', formatTokens(firstParams.modelContextLimit)))
-      if (firstParams.modelOutputLimit !== null)
-        lines.push(kv('  Output limit:', formatTokens(firstParams.modelOutputLimit)))
-      lines.push('')
-    }
-
-    // ── Cache Efficiency ──
-    lines.push(bold('  Cache Efficiency'))
-    lines.push('')
-    if (totalTok > 0) {
-      const freshPct = totalTok > 0 ? ((totalIn / totalTok) * 100).toFixed(1) : '0.0'
-      const writePct = totalTok > 0 ? ((totalCacheW / totalTok) * 100).toFixed(1) : '0.0'
-      lines.push(
-        kv(
-          '  Cache read ratio:',
-          `${cacheReadPct}%  ${dim(`(${formatTokens(totalCacheR)} / ${formatTokens(totalTok)})`)}`
-        )
-      )
-      lines.push(kv('  Cache write ratio:', `${writePct}%`))
-      lines.push(kv('  Fresh input ratio:', `${freshPct}%`))
-
-      // Effective cost per million tokens
-      if (totalCost > 0 && totalTok > 0) {
-        const costPer1M = (totalCost / totalTok) * 1_000_000
-        lines.push(kv('  Effective $/1M tok:', `${formatCost(costPer1M)}`))
-      }
-
-      // System prompt footprint
-      if (systemPromptTokens !== null && systemPromptTokens > 0) {
-        const sysPct =
-          totalCacheR > 0 ? ((systemPromptTokens / totalCacheR) * 100).toFixed(1) : null
-        lines.push(
-          kv(
-            '  System prompt:',
-            `${formatTokens(systemPromptTokens)} tokens${sysPct ? dim(` (≈${sysPct}% of cache reads)`) : ''}`
-          )
-        )
-      }
-    } else {
-      lines.push(dim('    No token data available.'))
-    }
-
-    // ── Context Window Utilization ──
-    if (snapshots.length > 0) {
-      lines.push('')
-      lines.push(bold('  Context Window Utilization'))
-      lines.push('')
-
-      const contextLimit = firstParams?.modelContextLimit
-      const header = `    ${'Turn'.padEnd(6)} ${'Tokens'.padStart(10)}  ${'Utilization'.padStart(12)}  ${'Composition'.padEnd(30)}`
-      lines.push(dim(header))
-
-      // Show every 10th snapshot + first + last
-      const indices = new Set([0, snapshots.length - 1])
-      for (let i = 0; i < snapshots.length; i += Math.max(1, Math.floor(snapshots.length / 8))) {
-        indices.add(i)
-      }
-      const toShow = [...indices].sort((a, b) => a - b)
-
-      for (const idx of toShow) {
-        const snap = snapshots[idx]!
-        const turn = String(idx + 1).padEnd(6)
-        const tok = formatTokens(snap.estimatedTokens ?? 0).padStart(10)
-        const util =
-          snap.contextUtilization !== null
-            ? `${(snap.contextUtilization * 100).toFixed(1)}%`.padStart(12)
-            : '       n/a'
-        const overLimit =
-          contextLimit && snap.estimatedTokens !== null && snap.estimatedTokens > contextLimit
-
-        // Composition bar
-        const toolPct = snap.toolOutputTokenPct ?? 0
-        const convPct = snap.conversationTokenPct ?? 0
-        const barWidth = 20
-        const toolBars = Math.round(toolPct * barWidth)
-        const convBars = Math.round(convPct * barWidth)
-
-        const bar = useColor
-          ? chalk.blue('█'.repeat(toolBars)) +
-            chalk.green('█'.repeat(convBars)) +
-            dim('░'.repeat(barWidth - toolBars - convBars))
-          : '█'.repeat(toolBars) + '▒'.repeat(convBars) + '░'.repeat(barWidth - toolBars - convBars)
-
-        const utilStr = overLimit ? (useColor ? chalk.red(util) : `${util}!`) : util
-        lines.push(`    ${turn} ${tok}  ${utilStr}  ${bar}`)
-      }
-
-      lines.push('')
-      lines.push(dim('    ■ blue=tool outputs  ■ green=conversation'))
-      if (contextLimit) {
-        lines.push(dim(`    Context limit: ${formatTokens(contextLimit)} tokens`))
-      }
-    }
-
-    // ── Streaming Performance ──
-    if (timing.length > 0) {
-      const validTtft = timing
-        .map(t => t.timeToFirstTokenMs)
-        .filter((t): t is number => t !== null && t > 0)
-      const validTotal = timing
-        .map(t => t.totalStreamingMs)
-        .filter((t): t is number => t !== null && t > 0)
-
-      if (validTtft.length > 0) {
-        lines.push('')
-        lines.push(bold('  Streaming Performance'))
-        lines.push('')
-        validTtft.sort((a, b) => a - b)
-        validTotal.sort((a, b) => a - b)
-
-        const avg = (arr: number[]) => arr.reduce((s, v) => s + v, 0) / arr.length
-        const median = (arr: number[]) => arr[Math.floor(arr.length / 2)]!
-        const p95 = (arr: number[]) => arr[Math.floor(arr.length * 0.95)]!
-
-        const fmtMs = (ms: number) =>
-          ms < 1000 ? `${ms.toFixed(0)}ms` : `${(ms / 1000).toFixed(1)}s`
-
-        lines.push(kv('  Avg TTFT:', fmtMs(avg(validTtft))))
-        lines.push(kv('  Median TTFT:', fmtMs(median(validTtft))))
-        lines.push(kv('  P95 TTFT:', fmtMs(p95(validTtft))))
-        if (validTotal.length > 0) {
-          lines.push(kv('  Avg response:', fmtMs(avg(validTotal))))
-          lines.push(kv('  Fastest:', fmtMs(validTotal[0]!)))
-          lines.push(kv('  Slowest:', fmtMs(validTotal[validTotal.length - 1]!)))
-        }
-        lines.push(kv('  Sample size:', `${validTtft.length} messages`))
-      }
-    }
-
-    // ── Tool I/O Detail (plugin data: input/output sizes, cost share) ──────
-    if (toolCallsFull.length > 0) {
-      const completedCalls = toolCallsFull.filter(t => t.status === 'completed')
-      if (completedCalls.length > 0) {
-        lines.push('')
-        lines.push(bold('  Tool I/O Detail'))
-        lines.push('')
-
-        // Determine cost source note
-        const firstParams = chatParams[0]
-        const hasCostRates = firstParams?.costInput !== null && firstParams?.costInput !== undefined
-        const costSource = hasCostRates
-          ? dim(`  Cost rates from opencode.json model config`)
-          : dim(`  ~cost = proportional share of step-finish (approximate)`)
-        lines.push(costSource)
-        lines.push('')
-
-        const hasCostShare = completedCalls.some(t => t.costShare !== null)
-        const hasImpact = completedCalls.some(t => t.nextTurnTokenImpact !== null)
-
-        // Aggregate by tool
-        const byTool: Record<
-          string,
-          {
-            calls: number
-            totalInputTok: number
-            totalOutputTok: number
-            totalDurationMs: number
-            durCount: number
-            truncated: number
-            totalImpact: number
-            impactCount: number
-            totalCostShare: number
-            costShareCount: number
-          }
-        > = {}
-
-        for (const tc of completedCalls) {
-          const t = byTool[tc.tool] ?? {
-            calls: 0,
-            totalInputTok: 0,
-            totalOutputTok: 0,
-            totalDurationMs: 0,
-            durCount: 0,
-            truncated: 0,
-            totalImpact: 0,
-            impactCount: 0,
-            totalCostShare: 0,
-            costShareCount: 0,
-          }
-          t.calls++
-          t.totalInputTok += tc.inputEstimatedTokens ?? 0
-          t.totalOutputTok += tc.outputEstimatedTokens ?? 0
-          if (tc.durationMs !== null) {
-            t.totalDurationMs += tc.durationMs
-            t.durCount++
-          }
-          if (tc.truncated) t.truncated++
-          if (tc.nextTurnTokenImpact !== null) {
-            t.totalImpact += tc.nextTurnTokenImpact
-            t.impactCount++
-          }
-          if (tc.costShare !== null) {
-            t.totalCostShare += tc.costShare
-            t.costShareCount++
-          }
-          byTool[tc.tool] = t
-        }
-
-        const header = [
-          '    ' + 'Tool'.padEnd(36),
-          'Calls'.padStart(5),
-          'Avg In'.padStart(8),
-          'Avg Out'.padStart(8),
-          'Avg ms'.padStart(7),
-          hasImpact ? 'Next-turn'.padStart(10) : '',
-          hasCostShare ? '~Cost/call'.padStart(11) : '',
-          'Trunc',
-        ]
-          .filter(Boolean)
-          .join('  ')
-        lines.push(dim(header))
-
-        for (const [tool, s] of Object.entries(byTool).sort((a, b) => b[1].calls - a[1].calls)) {
-          const avgIn = formatTokens(
-            Math.round(s.calls > 0 ? s.totalInputTok / s.calls : 0)
-          ).padStart(8)
-          const avgOut = formatTokens(
-            Math.round(s.calls > 0 ? s.totalOutputTok / s.calls : 0)
-          ).padStart(8)
-          const avgMs =
-            s.durCount > 0
-              ? `${Math.round(s.totalDurationMs / s.durCount)}ms`.padStart(7)
-              : '      —'
-          const trunc =
-            s.truncated > 0
-              ? useColor
-                ? chalk.yellow(`${s.truncated}`)
-                : String(s.truncated)
-              : dim('0')
-
-          const impactStr = hasImpact
-            ? s.impactCount > 0
-              ? formatTokens(Math.round(s.totalImpact / s.impactCount)).padStart(10)
-              : '         —'
-            : ''
-          const costShareStr = hasCostShare
-            ? s.costShareCount > 0
-              ? (useColor ? chalk.dim('~') : '~') +
-                formatCost(s.totalCostShare / s.costShareCount).padStart(10)
-              : '          —'
-            : ''
-
-          const parts = [
-            `    ${tool.padEnd(36)}`,
-            String(s.calls).padStart(5),
-            avgIn,
-            avgOut,
-            avgMs,
-            hasImpact ? impactStr : '',
-            hasCostShare ? costShareStr : '',
-            trunc,
-          ]
-            .filter(Boolean)
-            .join('  ')
-          lines.push(parts)
-        }
-
-        // Summary totals
-        const totalCostShare = completedCalls.reduce((s, t) => s + (t.costShare ?? 0), 0)
-        if (hasCostShare && totalCostShare > 0) {
-          lines.push('')
-          lines.push(dim(`    Total ~cost from plugin: ${formatCost(totalCostShare)}`))
-          if (totalCost > 0) {
-            const pct = ((totalCostShare / totalCost) * 100).toFixed(0)
-            lines.push(dim(`    (covers ${pct}% of session cost — messages with plugin data only)`))
-          }
-        }
-      }
-    }
-
-    // ── Retrieval Relevance ──
-    if (retrievalRelevance.length > 0) {
-      lines.push('')
-      lines.push('  ' + divider(56))
-      lines.push('')
-      lines.push(bold('  Retrieval Relevance'))
-      lines.push('')
-
-      // Aggregate by tool
-      const byTool = new Map<
-        string,
-        {
-          calls: number
-          fetchedTokens: number
-          referencedTokens: number
-          ratioSum: number
-          ratioCount: number
-          method: string
-        }
-      >()
-      for (const r of retrievalRelevance) {
-        const entry = byTool.get(r.tool) ?? {
-          calls: 0,
-          fetchedTokens: 0,
-          referencedTokens: 0,
-          ratioSum: 0,
-          ratioCount: 0,
-          method: r.scoringMethod,
-        }
-        entry.calls++
-        entry.fetchedTokens += r.fetchedTokens
-        entry.referencedTokens += r.referencedTokens ?? 0
-        if (r.relevanceRatio !== null) {
-          entry.ratioSum += r.relevanceRatio
-          entry.ratioCount++
-        }
-        byTool.set(r.tool, entry)
-      }
-
-      lines.push(
-        dim(
-          `    ${'Tool'.padEnd(22)}  ${'Calls'.padStart(5)}  ${'Fetched'.padStart(8)}  ${'Referenced'.padStart(10)}  ${'Relevance'.padStart(9)}  Method`
-        )
-      )
-      for (const [tool, s] of [...byTool.entries()].sort((a, b) => b[1].calls - a[1].calls)) {
-        const fetched = formatTokens(s.fetchedTokens).padStart(8)
-        const referenced = formatTokens(s.referencedTokens).padStart(10)
-        const relevance =
-          s.ratioCount > 0
-            ? `${((s.ratioSum / s.ratioCount) * 100).toFixed(1)}%`.padStart(9)
-            : '        —'
-        lines.push(
-          `    ${tool.padEnd(22)}  ${String(s.calls).padStart(5)}  ${fetched}  ${referenced}  ${relevance}  ${s.method}`
-        )
-      }
-
-      // Overall precision
-      const totalFetched = retrievalRelevance.reduce((s, r) => s + r.fetchedTokens, 0)
-      const totalReferenced = retrievalRelevance.reduce((s, r) => s + (r.referencedTokens ?? 0), 0)
-      if (totalFetched > 0) {
-        const precision = ((totalReferenced / totalFetched) * 100).toFixed(1)
-        lines.push('')
-        lines.push(
-          dim(
-            `    Overall precision: ${precision}%  (${formatTokens(totalReferenced)} referenced / ${formatTokens(totalFetched)} fetched)`
-          )
-        )
-      }
-    }
-
-    // ── Tool Latency ──
-    if (toolLatency.length > 0) {
-      lines.push('')
-      lines.push('  ' + divider(56))
-      lines.push('')
-      lines.push(bold('  Tool Latency'))
-      lines.push('')
-
-      // Aggregate by tool_call_id to get total per-call duration, then group by tool
-      const byCallId = new Map<string, { tool: string; total: number }>()
-      for (const l of toolLatency) {
-        const entry = byCallId.get(l.toolCallId) ?? { tool: '', total: 0 }
-        entry.total += l.durationMs
-        // Infer tool name from matched tool_calls data if possible, else use phase prefix
-        const matchedCall = toolCallsFull.find(tc => tc.id === l.toolCallId)
-        entry.tool = matchedCall?.tool ?? (entry.tool || l.toolCallId)
-        byCallId.set(l.toolCallId, entry)
-      }
-
-      // Group per-call totals by tool
-      const byTool2 = new Map<string, number[]>()
-      for (const { tool, total } of byCallId.values()) {
-        const arr = byTool2.get(tool) ?? []
-        arr.push(total)
-        byTool2.set(tool, arr)
-      }
-
-      const percentile = (arr: number[], p: number) => {
-        const sorted = [...arr].sort((a, b) => a - b)
-        return sorted[Math.floor(sorted.length * p)] ?? sorted[sorted.length - 1] ?? 0
-      }
-
-      lines.push(
-        dim(
-          `    ${'Tool'.padEnd(22)}  ${'Calls'.padStart(5)}  ${'Avg'.padStart(7)}  ${'p50'.padStart(7)}  ${'p95'.padStart(7)}  ${'Max'.padStart(7)}`
-        )
-      )
-      for (const [tool, durations] of [...byTool2.entries()].sort(
-        (a, b) => b[1].length - a[1].length
-      )) {
-        const avg = durations.reduce((s, d) => s + d, 0) / durations.length
-        const p50 = percentile(durations, 0.5)
-        const p95 = percentile(durations, 0.95)
-        const max = Math.max(...durations)
-        lines.push(
-          `    ${tool.padEnd(22)}  ${String(durations.length).padStart(5)}  ${`${Math.round(avg)}ms`.padStart(7)}  ${`${Math.round(p50)}ms`.padStart(7)}  ${`${Math.round(p95)}ms`.padStart(7)}  ${`${Math.round(max)}ms`.padStart(7)}`
-        )
-      }
-
-      // Session wall-clock
-      if (timing.length > 0) {
-        const starts = timing.map(t => t.requestSent).filter((t): t is number => t !== null)
-        const ends = timing.map(t => t.messageCompleted).filter((t): t is number => t !== null)
-        if (starts.length > 0 && ends.length > 0) {
-          const wallMs = Math.max(...ends) - Math.min(...starts)
-          lines.push('')
-          lines.push(dim(`    Session wall-clock: ${(wallMs / 1000).toFixed(1)}s`))
-        }
-      }
-    }
-  } else {
-    lines.push('')
-    lines.push(
-      dim('  No plugin data. Install taco-plugin to see streaming timing,') +
-        '\n' +
-        dim('  context window utilization, LLM parameters, and full tool I/O detail.')
-    )
-  }
-
   // ── Per-message timeline (--tools flag) ──
   if (showTools) {
     lines.push('')
@@ -872,11 +379,8 @@ function formatSessionDetail(
     lines.push(bold('  Message timeline'))
     lines.push('')
 
-    // Build callId → plugin tool call map for enriched output
-    const pluginByCallId = new Map(toolCallsFull.map(t => [t.id, t]))
-
     for (const msg of detail.messages) {
-      lines.push(...formatMessageRow(msg, useColor, dim, colors, pluginByCallId))
+      lines.push(...formatMessageRow(msg, useColor, dim, colors))
     }
   }
 
@@ -888,8 +392,7 @@ function formatMessageRow(
   msg: SessionMessage,
   useColor: boolean,
   dim: (s: string) => string,
-  colors: ReturnType<typeof getColors>,
-  pluginByCallId: Map<string, PluginToolCall>
+  colors: ReturnType<typeof getColors>
 ): string[] {
   const lines: string[] = []
   const time = new Date(msg.timeCreated).toLocaleTimeString([], {
@@ -928,24 +431,13 @@ function formatMessageRow(
 
   // Tool calls
   for (const t of msg.tools) {
-    const obs = pluginByCallId.get(t.callId)
     const statusColor =
       t.status === 'completed' ? chalk.green : t.status === 'error' ? chalk.red : chalk.yellow
     const status = useColor ? statusColor('●') : t.status === 'completed' ? '✓' : '✗'
     const trunc = t.outputTruncated ? dim(' [truncated]') : ''
     const summary = t.inputSummary ? dim(`  ${t.inputSummary}`) : ''
 
-    // Plugin enrichment: show input/output token estimates + duration
-    let obsStr = ''
-    if (obs) {
-      const parts: string[] = []
-      if (obs.inputEstimatedTokens) parts.push(`in:${formatTokens(obs.inputEstimatedTokens)}`)
-      if (obs.outputEstimatedTokens) parts.push(`out:${formatTokens(obs.outputEstimatedTokens)}`)
-      if (obs.durationMs) parts.push(`${obs.durationMs}ms`)
-      if (parts.length > 0) obsStr = dim(`  [${parts.join(' ')}]`)
-    }
-
-    lines.push(`    ${status} ${t.tool}${summary}${obsStr}${trunc}`)
+    lines.push(`    ${status} ${t.tool}${summary}${trunc}`)
   }
 
   return lines
