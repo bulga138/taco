@@ -2,7 +2,7 @@
 
 **Token Accumulator Counter for OpenCode** 🌮
 
-**Last Updated:** April 27, 2026
+**Last Updated:** December 17, 2026
 
 ---
 
@@ -47,6 +47,8 @@ TACO reads OpenCode's SQLite database directly using multiple database drivers f
 
 - All platforms: `~/.local/share/opencode/opencode.db` (XDG path, same as Linux)
 
+**OpenCode v2 schema:** since OpenCode v2, sessions live in `session_v2` and messages in `session_message` (a JSON `data` column; the role is the `type` column, and token/cost fields are nested under `data.tokens` / `data.cost`). The legacy `session` / `message` / `part` tables are v1-era and frozen; TACO's queries target the v2 tables.
+
 **Local Cost Estimation:**
 
 TACO reads OpenCode's `opencode.json` pricing file (located in OpenCode's install directory) to compute accurate cost estimates, especially for model IDs in dot-format (e.g., `claude-sonnet-4.6`) that OpenCode cannot price correctly. The pricing data is loaded once and cached in memory, then applied during aggregation to produce `costEstimated` values displayed with a `~` prefix throughout the UI.
@@ -77,6 +79,8 @@ taco --help       # All commands
 ```
 
 The `!` prefix runs commands locally without sending data to the AI.
+
+> `overview`, `today`, `models` and `daily` are deprecated in favor of OpenCode's built-in `opencode stats`; they will be removed in a future release. Set `TACO_NO_DEPRECATION_WARNINGS=1` to hide the warning.
 
 ## Architecture
 
@@ -394,7 +398,7 @@ Normalization steps: strip provider prefix → strip version suffix → replace 
 **Adding a new command:**
 
 1. Create file in `src/cli/commands/`
-2. Register in `bin/taco.ts`
+2. Register in `src/cli/index.ts`
 3. Update formatters in `src/format/`
 4. Add tests in `tests/`
 

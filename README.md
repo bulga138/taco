@@ -133,9 +133,11 @@ taco daily        # Daily stats
 taco projects     # Per-project breakdown
 taco agents       # Agent type usage
 taco trends       # Compare time periods
-taco --plain      # No colors (useful in scripts)
+taco overview --format json  # Machine-readable output (also csv, markdown)
 taco --help       # Show all commands and options
 ```
+
+> `overview`, `today`, `models` and `daily` are deprecated in favor of OpenCode's built-in `opencode stats`; they will be removed in a future release. Set `TACO_NO_DEPRECATION_WARNINGS=1` to hide the warning.
 
 ## OpenCode integration
 

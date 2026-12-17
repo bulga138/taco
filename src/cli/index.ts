@@ -17,7 +17,7 @@ import { registerUpdateCommand } from './commands/update.js'
 import { registerUninstallCommand } from './commands/uninstall.js'
 import { registerCompletionCommand } from './commands/completion.js'
 import { registerSessionDetailCommand } from './commands/session-detail.js'
-import { registerBenchmarkCommand } from './commands/benchmark.js'
+import { applyDeprecations } from './deprecation.js'
 import { existsSync, readFileSync } from 'fs'
 import { fileURLToPath } from 'url'
 import { dirname, join } from 'path'
@@ -172,8 +172,9 @@ export function createProgram(): Command {
   registerUpdateCommand(program)
   registerUninstallCommand(program)
   registerCompletionCommand(program)
-  registerBenchmarkCommand(program)
   registerSessionDetailCommand(program)
+
+  applyDeprecations(program)
 
   // Default action (no sub-command) → run TUI if TTY available, otherwise overview
   program.action(async () => {
