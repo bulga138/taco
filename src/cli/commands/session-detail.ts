@@ -1,6 +1,7 @@
 import type { Command } from 'commander'
 import chalk from 'chalk'
 import * as readline from 'node:readline'
+import { spawnSync } from 'node:child_process'
 import { getDbAsync } from '../../data/db.js'
 import { loadSessionDetail, loadSessions } from '../../data/queries.js'
 import type { SessionDetail, SessionMessage } from '../../data/queries.js'
@@ -120,11 +121,22 @@ async function runTuiLoop(
     await renderDetailAndExit(db, picked, opts, true)
 
     // Show footer and wait for keypress
-    const footer = chalk.dim('\n  ← b: back to list   q / Enter: quit\n')
+    const footer = chalk.dim('\n  ← b: back to list   o: open in OpenCode   q / Enter: quit\n')
     process.stdout.write(footer)
 
     const action = await waitForDetailKey()
     if (action === 'back') continue // go back to list
+    if (action === 'open') {
+      restoreTerminal()
+      const directory = loadSessions(db).find(s => s.id === picked)?.directory
+      spawnSync('opencode', ['--session', picked], {
+        cwd: directory ?? undefined,
+        stdio: 'inherit',
+        shell: process.platform === 'win32',
+      })
+      process.stdout.write('\x1B[2J\x1B[H')
+      process.exit(0)
+    }
     // 'quit' or anything else
     restoreTerminal()
     process.stdout.write('\x1B[2J\x1B[H')
@@ -132,14 +144,17 @@ async function runTuiLoop(
   }
 }
 
-/** Wait for a single keypress on the detail screen. Returns 'back' or 'quit'. */
-function waitForDetailKey(): Promise<'back' | 'quit'> {
+/** Wait for a single keypress on the detail screen. Returns 'back', 'open' or 'quit'. */
+function waitForDetailKey(): Promise<'back' | 'open' | 'quit'> {
   return new Promise(resolve => {
     const onKey = (_: string, key: readline.Key) => {
       if (!key) return
       if (key.name === 'b') {
         process.stdin.off('keypress', onKey)
         resolve('back')
+      } else if (key.name === 'o') {
+        process.stdin.off('keypress', onKey)
+        resolve('open')
       } else if (
         key.name === 'q' ||
         key.name === 'return' ||
